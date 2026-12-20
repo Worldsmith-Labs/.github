@@ -1,0 +1,108 @@
+# Worldsmith Labs guard: runs on every push to main and on every pull request.
+#
+# GitHub's Free plan can't put branch rules on private repos, so nothing can *block* a push.
+# This check catches unsafe changes instead, within seconds:
+#   1. no new secrets (API keys, tokens, private keys) in the new commits;
+#   2. main is changed only through a merged pull request, or by an org admin;
+#   3. main is never force-pushed.
+# A failure marks the commit with a red ✗ and opens an issue, which notifies the admins.
+# Secret values are never printed: gitleaks runs with --redact.
+name: guard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks 8.30.1 (checksum checked)
+        run: |
+          set -euo pipefail
+          v=8.30.1
+          base="https://github.com/gitleaks/gitleaks/releases/download/v$v"
+          curl -sSfLO "$base/gitleaks_${v}_linux_x64.tar.gz"
+          curl -sSfLO "$base/gitleaks_${v}_checksums.txt"
+          grep " gitleaks_${v}_linux_x64.tar.gz\$" "gitleaks_${v}_checksums.txt" | sha256sum -c -
+          tar -xzf "gitleaks_${v}_linux_x64.tar.gz" gitleaks
+          sudo mv gitleaks /usr/local/bin/gitleaks
+          rm -f "gitleaks_${v}_linux_x64.tar.gz" "gitleaks_${v}_checksums.txt"
+
+      - name: No new secrets in these commits
+        id: secrets
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${BASE:-}" ]; then
+            range="$BASE..$HEAD"
+          elif [ -n "${BEFORE:-}" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$HEAD"
+          else
+            range="-1 $HEAD"
+          fi
+          echo "Scanning commits: $range"
+          gitleaks git --no-banner --redact --log-opts="$range" --exit-code 1 .
+
+      - name: Main changed only through a pull request or by an admin
+        id: route
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          FORCED: ${{ github.event.forced }}
+          COMMITS: ${{ toJson(github.event.commits.*.id) }}
+        run: |
+          set -euo pipefail
+          if [ "$FORCED" = "true" ]; then
+            echo "::error::main was force-pushed by $ACTOR. History may have been lost."
+            exit 1
+          fi
+          perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo unknown)
+          echo "$ACTOR has '$perm' access"
+          if [ "$perm" = "admin" ]; then
+            echo "Admins may push to main directly."
+            exit 0
+          fi
+          bad=0
+          for sha in $(echo "$COMMITS" | jq -r '.[]'); do
+            merged=$(gh api "repos/$REPO/commits/$sha/pulls" --jq '[.[] | select(.merged_at != null)] | length' 2>/dev/null || echo 0)
+            if [ "$merged" = "0" ]; then
+              echo "::error::$sha was pushed to main without a merged pull request."
+              bad=1
+            fi
+          done
+          exit $bad
+
+      - name: Raise the alarm
+        if: failure() && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SECRETS: ${{ steps.secrets.outcome }}
+          ROUTE: ${{ steps.route.outcome }}
+        run: |
+          body=$(printf '%s changed `main` (commit %s) and the guard failed.\n\n- Secret scan: **%s**\n- Pull request or admin: **%s**\n\nDetails: %s\n\n**If a secret was pushed:** rotate it at its service now (it stays in git history), then remove it from the code.\n**If main was pushed directly or force-pushed:** check the change and undo it if needed.\n\nTeam rule: work on a branch, open a pull request, and let an admin merge it.' "$ACTOR" "$SHA" "$SECRETS" "$ROUTE" "$RUN_URL")
+          gh issue create --repo "$REPO" --title "Guard: unsafe change to main by $ACTOR" --body "$body" || echo "Could not open an issue (issues may be off in this repo). The red check on the commit still shows the failure."
