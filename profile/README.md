@@ -11,11 +11,9 @@ From one picture to a textured 3D model. From one sentence to a complete Unreal 
 
 ### What we make
 
-| | |
-|---|---|
-| 🧊 **3D models** | Our image-to-3D production line turns a single reference picture into a textured, game-ready model (GLB, OBJ, STL), checked by a person before it is sold. |
-| 🌲 **Unreal environments** | Our environment builder turns a short description or a picture into a complete, realistic Unreal Engine 5 level: land, water, roads, buildings, forests, sky and light, with pictures and a film. |
-| 🛒 **Marketplace tools** | Browser tools that prepare honest, complete marketplace listings: details, formats, pictures and the AI disclosure. |
+- 🧊 **3D models.** Our image-to-3D production line turns a single reference picture into a textured, game-ready model (GLB, OBJ, STL), checked by a person before it is sold.
+- 🌲 **Unreal environments.** Our environment builder turns a short description or a picture into a complete, realistic Unreal Engine 5 level: land, water, roads, buildings, forests, sky and light, with pictures and a film.
+- 🛒 **Marketplace tools.** Browser tools that prepare complete marketplace listings: details, formats, pictures and the AI disclosure.
 
 ### How we work
 
